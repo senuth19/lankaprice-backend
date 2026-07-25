@@ -1,0 +1,28 @@
+{
+  "name": "lankaprice-backend",
+  "version": "0.1.0",
+  "description": "LankaPrice API — product aggregation and price comparison backend",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "db:migrate": "psql \"$DATABASE_URL\" -f src/db/schema.sql",
+    "db:seed": "psql \"$DATABASE_URL\" -f src/db/seed.sql",
+    "postinstall": "npx playwright install --with-deps chromium",
+    "crawl": "node scrapers/run-all.js",
+    "crawl:once": "node scrapers/crawl-once.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "pg": "^8.12.0",
+    "jsonwebtoken": "^9.0.2",
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "string-similarity": "^4.0.4",
+    "playwright": "^1.46.0",
+    "cheerio": "^1.0.0",
+    "node-cron": "^3.0.3"
+  }
+}
