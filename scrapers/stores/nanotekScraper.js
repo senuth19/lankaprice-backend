@@ -1,17 +1,19 @@
+import * as cheerio from "cheerio";
 import { BaseScraper } from "../BaseScraper.js";
 
 /**
- * Real, working scraper for nanotek.lk — built from the site's actual
- * catalogue pages (checked live). Instead of relying on CSS class names
- * (which change often when a store updates its theme), this reads:
- *   - the product URL pattern: nanotek.lk/product/<slug>
- *   - the visible price text: "135,000 LKR 149,000 LKR"
- *   - the visible stock text: "In Stock" / "Out of Stock" / "Pre Order"
- * and derives the product title from the URL slug itself, which is far
- * more stable than any CSS selector.
+ * Real, working scraper for nanotek.lk — plain HTTP fetch + HTML parsing
+ * (no headless browser). nanotek.lk's catalogue pages are server-rendered,
+ * so a full Chromium instance isn't needed — this avoids the whole class
+ * of "missing shared library" / browser-launch failures that show up on
+ * minimal hosting containers like Railway's.
  *
- * Add more category page URLs to CATEGORY_URLS below to expand coverage
- * (mobiles, laptops, TVs, etc. all live at nanotek.lk/category/<slug>).
+ * Extraction strategy (same as before, just without Playwright):
+ *   - product URL pattern: nanotek.lk/product/<slug>
+ *   - visible price text: "135,000 LKR 149,000 LKR"
+ *   - visible stock text: "In Stock" / "Out of Stock" / "Pre Order"
+ * Title is derived from the URL slug, which is far more stable than any
+ * CSS class name.
  */
 
 const CATEGORY_URLS = [
@@ -41,60 +43,66 @@ export class NanotekScraper extends BaseScraper {
   }
 
   async fetchListings() {
-    return this.withBrowserPage(async (page) => {
-      const listings = [];
-      const seen = new Set();
+    const listings = [];
+    const seen = new Set();
 
-      for (const url of CATEGORY_URLS) {
-        try {
-          await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });
-        } catch (err) {
-          console.warn(`[nanotek] could not load ${url}: ${err.message}`);
+    for (const url of CATEGORY_URLS) {
+      let html;
+      try {
+        const res = await fetch(url, {
+          headers: { "User-Agent": "Mozilla/5.0 (compatible; LankaPriceBot/1.0)" },
+        });
+        if (!res.ok) {
+          console.warn(`[nanotek] ${url} returned HTTP ${res.status}`);
           continue;
         }
-
-        const raw = await page.$$eval('a[href*="/product/"]', (nodes) =>
-          nodes.map((n) => ({
-            href: n.href,
-            text: n.textContent.replace(/\s+/g, " ").trim(),
-            img: n.querySelector("img")?.src || "",
-          }))
-        );
-
-        for (const item of raw) {
-          if (!item.href || seen.has(item.href)) continue;
-          seen.add(item.href);
-
-          const priceMatches = [...item.text.matchAll(/([\d,]+)\s*LKR/g)].map((m) =>
-            parseFloat(m[1].replace(/,/g, ""))
-          );
-          if (!priceMatches.length) continue; // not a real product card, skip
-
-          const slug = item.href.split("/product/")[1]?.replace(/\/$/, "") || "";
-          if (!slug) continue;
-          const title = titleFromSlug(slug);
-
-          const lower = item.text.toLowerCase();
-          const stockStatus = lower.includes("out of stock")
-            ? "out_of_stock"
-            : lower.includes("pre order")
-            ? "unknown"
-            : "in_stock";
-
-          listings.push({
-            rawTitle: title,
-            brand: guessBrand(title),
-            price: Math.min(...priceMatches), // when 2 prices shown, the lower one is the current/sale price
-            stockStatus,
-            warranty: null,
-            productUrl: item.href,
-            imageUrl: item.img,
-            spec: {},
-          });
-        }
+        html = await res.text();
+      } catch (err) {
+        console.warn(`[nanotek] could not load ${url}: ${err.message}`);
+        continue;
       }
 
-      return listings;
-    });
+      const $ = cheerio.load(html);
+
+      $('a[href*="/product/"]').each((_, el) => {
+        const $el = $(el);
+        const href = $el.attr("href");
+        if (!href || seen.has(href)) return;
+
+        const text = $el.text().replace(/\s+/g, " ").trim();
+        const priceMatches = [...text.matchAll(/([\d,]+)\s*LKR/g)].map((m) =>
+          parseFloat(m[1].replace(/,/g, ""))
+        );
+        if (!priceMatches.length) return; // not a full product card, skip (e.g. a bare image link)
+
+        seen.add(href);
+
+        const slug = href.split("/product/")[1]?.replace(/\/$/, "") || "";
+        if (!slug) return;
+        const title = titleFromSlug(slug);
+
+        const lower = text.toLowerCase();
+        const stockStatus = lower.includes("out of stock")
+          ? "out_of_stock"
+          : lower.includes("pre order")
+          ? "unknown"
+          : "in_stock";
+
+        const imgSrc = $el.find("img").attr("src") || $el.find("img").attr("data-src") || "";
+
+        listings.push({
+          rawTitle: title,
+          brand: guessBrand(title),
+          price: Math.min(...priceMatches), // when 2 prices shown, the lower one is the current/sale price
+          stockStatus,
+          warranty: null,
+          productUrl: href.startsWith("http") ? href : `https://www.nanotek.lk${href}`,
+          imageUrl: imgSrc,
+          spec: {},
+        });
+      });
+    }
+
+    return listings;
   }
 }
